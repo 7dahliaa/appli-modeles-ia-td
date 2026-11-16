@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.25.0"
+__generated_with = "0.25.1"
 app = marimo.App(
     width="medium",
     app_title="TD 1 - Vision avancée et transfer learning",
@@ -377,9 +377,12 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
-    3. ...
+    1. Les modèles sont d’accord quand l’objet fait partie des 1000 classes. Sinon, ils se raccrochent à un détail (une forme, un objet secondaire, le fond)
+    2. Une confiance faible est un indice, mais ce n’est pas une garantie. La preuve : sur la fusée, ResNet-18 répond obelisk avec 54 %, ce qui est faux et pourtant assez confiant. Un modèle peut se tromper avec assurance.
+    en prod on peut fixer un seuil : en dessous, on rejette la prédiction ou on l’envoie à un humain. Ce seuil se règle sur la validation.
+    Ça ne suffit pas pour les objets inconnus : il faut prévoir une classe « autre », de la détection d’images hors distribution, et surveiller ce que le modèle reçoit réellement.
+
+    3.  je prendrais DeiT-tiny. C’est le plus rapide, il a moins de paramètres que ResNet-18 et il est meilleur sur ImageNet (72,2 % contre 69,8 %). ResNet-18 est une alternative presque aussi rapide
     """)
     return
 
@@ -453,18 +456,16 @@ def _(mo):
     return
 
 
-@app.cell
-def _(nn):
-    def retirer_tete(modele):
-        """Remplace la couche de classification par nn.Identity() et renvoie le modèle."""
-        # TODO 1 : trouvez la tête de classification et remplacez-la par nn.Identity().
-        # La même fonction doit marcher pour les trois modèles.
-        raise NotImplementedError("À compléter")
-    return (retirer_tete,)
+@app.function
+def retirer_tete(modele):
+    """Remplace la couche de classification par nn.Identity() et renvoie le modèle."""
+    # TODO 1 : trouvez la tête de classification et remplacez-la par nn.Identity().
+    # La même fonction doit marcher pour les trois modèles.
+    raise NotImplementedError("À compléter")
 
 
 @app.cell(hide_code=True)
-def _(mo, retirer_tete, tests, tp):
+def _(mo, tests, tp):
     ok_todo1, _affichage = tp.verifier(tests.tests_retirer_tete(retirer_tete), mo)
     _affichage
     return (ok_todo1,)
@@ -488,18 +489,7 @@ def _(mo):
 
 
 @app.cell
-def _(
-    bouton_embeddings,
-    img_tr,
-    img_va,
-    mo,
-    ok_todo1,
-    retirer_tete,
-    time,
-    tp,
-    y_tr,
-    y_va,
-):
+def _(bouton_embeddings, img_tr, img_va, mo, ok_todo1, time, tp, y_tr, y_va):
     tp.bloquer_si(not ok_todo1, mo, "Terminez le TODO 1 pour débloquer cette étape.")
     _noms = ["resnet18", "efficientnet_b0", "deit_tiny"]
     _caches = {n: tp.charger_cache(f"tp1_emb_va_{n}") for n in _noms}
@@ -605,13 +595,14 @@ def _(mo):
 
 
 @app.cell
-def _(np):
+def _():
     from skimage.feature import hog
 
     def descripteurs_classiques(image):
         """image : PIL.Image -> vecteur numpy de longueur 1812 (HOG + histogrammes de couleur)."""
         # TODO 2
         raise NotImplementedError("À compléter")
+
     return (descripteurs_classiques,)
 
 
@@ -665,7 +656,7 @@ def _(
 def _(mo, resultat_classique, resultats_fe, tp):
     tableau_comparatif = [resultat_classique] + list(resultats_fe)
     mo.vstack([mo.md(f"Hasard : {1 / 37:.1%} (37 classes)."), tp.tableau(tableau_comparatif, mo)])
-    return (tableau_comparatif,)
+    return
 
 
 @app.cell(hide_code=True)
@@ -748,17 +739,15 @@ def _(mo):
     return
 
 
-@app.cell
-def _(torch):
-    def creer_optimiseur(modele, lr_tete, lr_backbone):
-        """Renvoie un AdamW avec un learning rate pour la tête et un autre pour le backbone dégelé."""
-        # TODO 4
-        raise NotImplementedError("À compléter")
-    return (creer_optimiseur,)
+@app.function
+def creer_optimiseur(modele, lr_tete, lr_backbone):
+    """Renvoie un AdamW avec un learning rate pour la tête et un autre pour le backbone dégelé."""
+    # TODO 4
+    raise NotImplementedError("À compléter")
 
 
 @app.cell(hide_code=True)
-def _(creer_optimiseur, mo, ok_todo3, tests, tp):
+def _(mo, ok_todo3, tests, tp):
     tp.bloquer_si(not ok_todo3, mo, "Terminez le TODO 3 d'abord.")
     ok_todo4, _affichage = tp.verifier(tests.tests_optimiseur(creer_optimiseur, geler_backbone), mo)
     _affichage
@@ -847,7 +836,6 @@ def _(
     cfg_lr_backbone,
     cfg_lr_tete,
     classes,
-    creer_optimiseur,
     img_tr,
     img_va,
     mo,
@@ -974,7 +962,17 @@ def _(bouton_test, classes, img_te, mo, modele_ft, np, tp, y_te):
 
 
 @app.cell(hide_code=True)
-def _(descripteurs_classiques, historique_ft, img_te, mo, np, pred_ft, svm_classique, tp, y_te):
+def _(
+    descripteurs_classiques,
+    historique_ft,
+    img_te,
+    mo,
+    np,
+    pred_ft,
+    svm_classique,
+    tp,
+    y_te,
+):
     _ds = tp.DatasetImages(img_te, y_te, transform=lambda x: x)
     _f_te = np.stack([descripteurs_classiques(_ds.image_brute(i)) for i in range(len(_ds))])
     _acc_classique = float(np.mean(svm_classique.predict(_f_te) == np.asarray(y_te)))
@@ -1080,36 +1078,23 @@ def _(mo):
     return
 
 
-@app.cell
-def _(torch):
-    def grad_cam(modele, couche, image, classe=None):
-        """image : tenseur (1, 3, H, W). Renvoie une carte numpy (h, w) dans [0, 1] pour `classe`
-        (par défaut, la classe prédite)."""
-        # TODO 7
-        raise NotImplementedError("À compléter")
-    return (grad_cam,)
+@app.function
+def grad_cam(modele, couche, image, classe=None):
+    """image : tenseur (1, 3, H, W). Renvoie une carte numpy (h, w) dans [0, 1] pour `classe`
+    (par défaut, la classe prédite)."""
+    # TODO 7
+    raise NotImplementedError("À compléter")
 
 
 @app.cell(hide_code=True)
-def _(grad_cam, mo, tests, tp):
+def _(mo, tests, tp):
     ok_todo7, _affichage = tp.verifier(tests.tests_gradcam(grad_cam), mo)
     _affichage
     return (ok_todo7,)
 
 
 @app.cell
-def _(
-    classes,
-    ds_test_ft,
-    grad_cam,
-    mo,
-    modele_ft,
-    np,
-    ok_todo7,
-    pred_ft,
-    tp,
-    y_te,
-):
+def _(classes, ds_test_ft, mo, modele_ft, np, ok_todo7, pred_ft, tp, y_te):
     tp.bloquer_si(not ok_todo7, mo, "Terminez le TODO 7 pour appliquer Grad-CAM.")
     for _p in modele_ft.parameters():
         _p.requires_grad_(True)  # nécessaire si une partie du réseau était gelée
@@ -1165,17 +1150,7 @@ def _(mo):
 
 
 @app.cell(hide_code=True)
-def _(
-    Image,
-    classes,
-    grad_cam,
-    mo,
-    modele_ft,
-    ok_todo7,
-    plt,
-    televersement,
-    tp,
-):
+def _(Image, classes, mo, modele_ft, ok_todo7, plt, televersement, tp):
     import io as _io
 
     mo.stop(not televersement.value, mo.md("En attente d'une image."))
@@ -1272,7 +1247,6 @@ def _(
     np,
     ok_todo1,
     ok_todo2,
-    retirer_tete,
     tp,
 ):
     tp.bloquer_si(not (ok_todo1 and ok_todo2), mo, "Terminez les TODO 1 et 2 d'abord.")
