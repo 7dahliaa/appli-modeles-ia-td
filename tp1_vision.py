@@ -456,16 +456,23 @@ def _(mo):
     return
 
 
-@app.function
-def retirer_tete(modele):
-    """Remplace la couche de classification par nn.Identity() et renvoie le modèle."""
-    # TODO 1 : trouvez la tête de classification et remplacez-la par nn.Identity().
-    # La même fonction doit marcher pour les trois modèles.
-    raise NotImplementedError("À compléter")
+@app.cell
+def _(nn):
+    def retirer_tete(modele):
+        """Remplace la couche de classification par nn.Identity() et renvoie le modèle."""
+        if hasattr(modele, "fc"):              # ResNet-18 (torchvision)
+            modele.fc = nn.Identity()
+        elif hasattr(modele, "classifier"):    # EfficientNet-B0 (torchvision)
+            modele.classifier = nn.Identity()
+        else:                                  # DeiT-tiny (timm)
+            modele.head = nn.Identity()
+        return modele
+
+    return (retirer_tete,)
 
 
 @app.cell(hide_code=True)
-def _(mo, tests, tp):
+def _(mo, retirer_tete, tests, tp):
     ok_todo1, _affichage = tp.verifier(tests.tests_retirer_tete(retirer_tete), mo)
     _affichage
     return (ok_todo1,)
@@ -489,7 +496,18 @@ def _(mo):
 
 
 @app.cell
-def _(bouton_embeddings, img_tr, img_va, mo, ok_todo1, time, tp, y_tr, y_va):
+def _(
+    bouton_embeddings,
+    img_tr,
+    img_va,
+    mo,
+    ok_todo1,
+    retirer_tete,
+    time,
+    tp,
+    y_tr,
+    y_va,
+):
     tp.bloquer_si(not ok_todo1, mo, "Terminez le TODO 1 pour débloquer cette étape.")
     _noms = ["resnet18", "efficientnet_b0", "deit_tiny"]
     _caches = {n: tp.charger_cache(f"tp1_emb_va_{n}") for n in _noms}
@@ -1247,6 +1265,7 @@ def _(
     np,
     ok_todo1,
     ok_todo2,
+    retirer_tete,
     tp,
 ):
     tp.bloquer_si(not (ok_todo1 and ok_todo2), mo, "Terminez les TODO 1 et 2 d'abord.")
