@@ -584,8 +584,14 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
+    1. c'est EfficientNet-B0 qui donne les meilleurs embeddings, avec 0,946 d'accuracy sur la validation, contre 0,924 pour ResNet-18 et 0,916 pour DeiT-tiny.
+    ResNet-18 avec 11,2 M
+
+
+    2. le meilleur compromis pour une machine sans GPU, c'est EfficientNet-B0.
+    Il a la meilleure accuracy pour 6,6 ms par image. C'est le plus lent des trois, mais l'écart avec les autres (3 ms au maximum) ne compte pas en pratique : on reste très loin d'un budget comme « une image par seconde ».
+    DeiT-tiny est le plus rapide (3,7 ms), mais c'est aussi le moins précis. C'est cohérent avec le cours : un ViT a moins d'a priori qu'un CNN, donc il profite moins de peu de données.
+    ResNet-18 n'a aucun avantage : il est moins précis qu'EfficientNet, plus lent que DeiT, et c'est le plus lourd.
     """)
     return
 
@@ -613,13 +619,27 @@ def _(mo):
 
 
 @app.cell
-def _():
+def _(np):
     from skimage.feature import hog
+    from skimage.color import rgb2gray as _rgb2gray
 
     def descripteurs_classiques(image):
         """image : PIL.Image -> vecteur numpy de longueur 1812 (HOG + histogrammes de couleur)."""
-        # TODO 2
-        raise NotImplementedError("À compléter")
+        # 1. Taille fixe et 3 canaux : toutes les images donnent un vecteur de même longueur
+        rgb = np.asarray(image.convert("RGB").resize((128, 128)))   # (128, 128, 3), valeurs 0 à 255
+
+        # 2. HOG sur l'image en niveaux de gris (rgb2gray renvoie des valeurs entre 0 et 1)
+        gris = _rgb2gray(rgb)
+        f_hog = hog(gris, orientations=9, pixels_per_cell=(16, 16), cells_per_block=(2, 2))  # 1764 valeurs
+
+        # 3. Un histogramme de 16 intervalles par canal, normalisé (somme = 1)
+        hists = []
+        for c in range(3):
+            h, _ = np.histogram(rgb[:, :, c], bins=16, range=(0, 256))
+            hists.append(h / h.sum())
+
+        # 4. Concaténation : 1764 + 3 × 16 = 1812 valeurs
+        return np.concatenate([f_hog] + hists)
 
     return (descripteurs_classiques,)
 
@@ -695,9 +715,31 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
-    3. ...
+    **Votre réponse :**
+
+    1. Sur la validation, le deep learning fait nettement mieux que la baseline : 91,6 à 94,6 % d'accuracy
+       selon le backbone, contre 15,1 % pour HOG + couleur + SVM (le hasard est à 2,7 %). L'écart est
+       d'environ 80 points en faveur du deep learning, bien au-delà de l'incertitude de la mesure
+       (environ ±1 à 2 points sur 370 images de validation). Le surcoût de calcul est faible : 3,7 à 6,6 ms
+       par image contre 2,8 ms pour la baseline, soit quelques millisecondes de plus, sur CPU. Il faut aussi
+       charger un backbone de 4 à 11 M de paramètres, mais aucun entraînement du réseau n'est nécessaire
+       (feature extraction). L'écart justifie donc largement le coût.
+
+    2. Probablement non. HOG décrit des contours et des formes générales à l'échelle de cellules de
+       16 × 16 pixels, et les histogrammes de couleur décrivent la répartition des couleurs sans savoir où
+       elles se trouvent (le fond compte autant que l'animal). Deux races de même pelage et de même
+       silhouette (par exemple deux chats à poil court de même couleur, ou deux terriers proches) doivent
+       donner des descripteurs très semblables, d'autant que la pose, le fond et l'éclairage varient beaucoup
+       d'une photo à l'autre. Hypothèse : les confusions de la baseline se concentrent entre races de même
+       couleur et de même morphologie, et entre chats et chiens au pelage similaire. À vérifier à l'étape 7
+       avec la matrice de confusion.
+
+    3. La baseline classique suffirait pour un problème où la classe se lit directement dans la couleur ou
+       dans une forme simple, avec des conditions de prise de vue contrôlées. Par exemple : trier des pièces
+       ou des fruits selon leur couleur sur un tapis roulant, avec une caméra fixe, un éclairage constant et
+       un fond uni. Les classes y sont bien séparées par l'histogramme de couleur ou par le contour, il y a
+       peu de variabilité parasite, et la méthode classique est plus rapide, plus simple à expliquer et ne
+       demande ni GPU ni modèle pré-entraîné.
     """)
     return
 
@@ -730,8 +772,21 @@ def _(mo):
 @app.function
 def geler_backbone(modele, n_etages_degeles):
     """Gèle tout sauf les n derniers étages de modele.features et modele.classifier. Renvoie le modèle."""
-    # TODO 3
-    raise NotImplementedError("À compléter")
+    # 1. On gèle TOUT le modèle : aucun poids ne sera mis à jour
+    for p in modele.parameters():
+        p.requires_grad = False
+
+    # 2. On dégèle les n derniers étages de modele.features (rien si n = 0)
+    if n_etages_degeles > 0:
+        for etage in modele.features[-n_etages_degeles:]:
+            for p in etage.parameters():
+                p.requires_grad = True
+
+    # 3. On dégèle toujours la tête : c'est elle qui apprend nos 37 races
+    for p in modele.classifier.parameters():
+        p.requires_grad = True
+
+    return modele
 
 
 @app.cell(hide_code=True)
@@ -760,8 +815,22 @@ def _(mo):
 @app.function
 def creer_optimiseur(modele, lr_tete, lr_backbone):
     """Renvoie un AdamW avec un learning rate pour la tête et un autre pour le backbone dégelé."""
-    # TODO 4
-    raise NotImplementedError("À compléter")
+    import torch  # import local : pas de conflit avec le torch des autres cellules
+
+    # 1. Les paramètres de la tête (toujours entraînables)
+    params_tete = [p for p in modele.classifier.parameters() if p.requires_grad]
+
+    # 2. Les paramètres ENTRAÎNABLES du reste du réseau (le backbone dégelé)
+    ids_tete = {id(p) for p in params_tete}
+    params_backbone = [p for p in modele.parameters()
+                       if p.requires_grad and id(p) not in ids_tete]
+
+    # 3. Un groupe par partie ; pas de groupe backbone s'il est entièrement gelé
+    groupes = [{"params": params_tete, "lr": lr_tete}]
+    if params_backbone:
+        groupes.append({"params": params_backbone, "lr": lr_backbone})
+
+    return torch.optim.AdamW(groupes, weight_decay=1e-4)
 
 
 @app.cell(hide_code=True)
