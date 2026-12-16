@@ -858,8 +858,23 @@ def _(mo):
 @app.function
 def entrainer_une_epoque(modele, chargeur, optimiseur, critere, appareil):
     """Entraîne le modèle sur un passage complet du chargeur. Renvoie la perte moyenne (float)."""
-    # TODO 5
-    raise NotImplementedError("À compléter")
+    modele.train()                      # mode entraînement (BatchNorm, Dropout)
+    perte_totale, n_exemples = 0.0, 0
+
+    for x, y in chargeur:
+        x, y = x.to(appareil), y.to(appareil)   # 1. données sur le bon appareil (CPU ou GPU)
+
+        optimiseur.zero_grad()          # 2. on efface les gradients du lot précédent
+        sorties = modele(x)             # 3. passe avant : les scores prédits
+        perte = critere(sorties, y)     # 4. la perte moyenne du lot
+        perte.backward()                # 5. rétropropagation : calcule les gradients
+        optimiseur.step()               # 6. mise à jour des poids
+
+        # 7. on cumule la perte pondérée par la taille du lot
+        perte_totale += perte.item() * x.size(0)
+        n_exemples += x.size(0)
+
+    return perte_totale / n_exemples
 
 
 @app.cell(hide_code=True)
@@ -996,14 +1011,31 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :** reportez ici chaque configuration testée et son résultat, puis concluez.
 
-    | Étages dégelés | Époques | LR tête | LR backbone | Accuracy de validation | Durée |
-    |---|---|---|---|---|---|
-    | 0 | | | | | |
-    | | | | | | |
 
     Conclusion (à résolution égale, dégeler des étages vaut-il son coût par rapport à la tête seule ? Les écarts
     dépassent-ils l'incertitude de mesure ? Comment le résultat se situe-t-il par rapport au meilleur score de
     l'étape 4 ? Quelle configuration retenez-vous ?) : ...
+
+
+    | Étages dégelés | Époques | LR tête | LR backbone | Accuracy de validation | Durée |
+    |---|---|---|---|---|---|
+    | 0 | 3 | 3e-3 | 3e-4 | 75,9 % | 14 s |
+    | 2 | 3 | 3e-3 | 3e-4 | 76,8 % | 19 s |
+    | 4 | 3 | 3e-3 | 3e-4 | 83,0 % | 26 s |
+
+    Conclusion : à résolution égale (160 × 160), dégeler 2 étages n'apporte rien de mesurable par rapport
+    à la tête seule (+0,9 point, bien en dessous de l'incertitude d'environ ± 4 points sur 370 images).
+    Dégeler 4 étages apporte +7,1 points (75,9 % → 83,0 %), un écart qui dépasse l'incertitude, pour un coût
+    modéré : 3,75 M de paramètres entraînables au lieu de 0,05 M, et 26 s d'entraînement au lieu de 14 s.
+    Avec 4 étages, l'accuracy de validation monte encore à la dernière époque (82,2 % → 83,0 %), alors
+    qu'elle plafonne dès l'époque 2 avec la tête seule : davantage d'époques pourraient encore l'améliorer.
+
+    Le résultat reste en dessous du meilleur score de l'étape 4 (94,6 % pour EfficientNet-B0 en feature
+    extraction + régression logistique, en 224 × 224), soit environ 12 points de moins. Causes probables :
+    la résolution plus faible (160 × 160 alors que le réseau a été pré-entraîné en 224 × 224), seulement
+    3 époques, et le mode entraînement (BatchNorm sur les statistiques du lot, stochastic depth).
+
+    Configuration retenue : 4 étages dégelés, 3 époques, LR tête 3e-3, LR backbone 3e-4.
     """)
     return
 
