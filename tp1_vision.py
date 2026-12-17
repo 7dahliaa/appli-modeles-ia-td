@@ -1121,8 +1121,18 @@ def _(mo):
 @app.function
 def paires_les_plus_confondues(matrice, noms, k=5):
     """matrice[i, j] = nombre d'images de classe i prédites j. Renvoie [(nom_i, nom_j, nombre), ...]."""
-    # TODO 6
-    raise NotImplementedError("À compléter")
+    paires = []
+    n = len(noms)
+    for i in range(n):              # i : classe réelle (ligne)
+        for j in range(n):          # j : classe prédite (colonne)
+            nombre = int(matrice[i][j])
+            # hors diagonale (i != j : c'est une erreur) et sans les cases à zéro
+            if i != j and nombre > 0:
+                paires.append((noms[i], noms[j], nombre))
+
+    # tri par nombre décroissant, puis on garde les k premières
+    paires.sort(key=lambda p: p[2], reverse=True)
+    return paires[:k]
 
 
 @app.cell(hide_code=True)
@@ -1157,7 +1167,34 @@ def _(mo):
     résolution, modèle) proposeriez-vous pour les réduire ? Elles seraient à évaluer sur la validation, puis sur
     un nouveau jeu de test.
 
-    ...
+
+
+    Oui, ces confusions sont tout à fait compréhensibles pour un humain : British Shorthair et Russian Blue
+    sont deux chats à poil court, au pelage gris-bleu uniforme, et la couleur du pelage, ce que l'on voit
+    en premier, est la même. Ce qui les distingue tient à des détails : le British Shorthair a des yeux
+    cuivre/orange, une tête ronde, des joues pleines, de petites oreilles et un corps trapu , le Russian
+    Blue a des yeux verts, une tête plus triangulaire, de grandes oreilles et un corps plus fin. Sur les
+    images mal classées, les yeux orange sont pourtant visibles (photos 1 et 3) : le modèle s'appuie
+    sans doute surtout sur la couleur globale du pelage, pas sur ces détails. Sur certaines photos
+    (chat de profil ou endormi, yeux fermés, comme la 4), l'indice des yeux disparaît complètement, et
+    même un humain hésiterait.
+
+    Pistes pour réduire ces confusions :
+
+    - Résolution : passer de 160 × 160 à 224 × 224 (la résolution du pré-entraînement), voire plus, pour
+      que les petits détails (couleur des yeux, forme des oreilles) restent visibles après réduction.
+    - Données : ajouter des images de ces deux races, en particulier de face, où les yeux se voient.
+      Pour l'augmentation, éviter les variations fortes de teinte (color jitter sur la teinte) : elles
+      pourraient rendre des yeux orange verdâtres et brouiller l'indice le plus discriminant.
+      Garder les recadrages, retournements et variations de luminosité.
+    - Modèle : dégeler davantage d'étages et entraîner plus longtemps (l'accuracy de validation
+      montait encore à la dernière époque avec 4 étages), ou essayer un backbone plus grand
+      (EfficientNet-B1/B2) qui travaille à plus haute résolution. On pourrait aussi pondérer davantage
+      cette paire dans la perte, si ces erreurs coûtent plus que les autres.
+
+    Chacune de ces pistes serait à évaluer sur la validation (même découpage, même métrique, en regardant
+    cette paire dans la matrice de confusion), puis sur un nouveau jeu de test : le test actuel a déjà
+    servi à constater ces erreurs, il ne peut plus servir à juger une correction qui en découle.
     """)
     return
 
@@ -1201,8 +1238,41 @@ def _(mo):
 def grad_cam(modele, couche, image, classe=None):
     """image : tenseur (1, 3, H, W). Renvoie une carte numpy (h, w) dans [0, 1] pour `classe`
     (par défaut, la classe prédite)."""
-    # TODO 7
-    raise NotImplementedError("À compléter")
+    stock = {}          # on y range les activations et les gradients
+    crochets = []       # les poignées des crochets, pour les retirer à la fin
+
+    # Crochet de passe avant : appelé quand `couche` calcule sa sortie
+    def crochet_avant(module, entree, sortie):
+        stock["activations"] = sortie                   # cartes de features (1, C, h, w)
+        def crochet_gradient(gradient):
+            stock["gradients"] = gradient               # d(score) / d(sortie), même forme
+        crochets.append(sortie.register_hook(crochet_gradient))
+
+    crochets.append(couche.register_forward_hook(crochet_avant))
+
+    try:
+        modele.zero_grad()
+        # requires_grad sur l'image : le graphe existe même si toutes les couches sont gelées
+        x = image.clone().requires_grad_(True)
+        scores = modele(x)                              # passe avant : remplit stock["activations"]
+        if classe is None:
+            classe = int(scores.argmax(dim=1)[0])       # par défaut : la classe prédite
+        scores[0, classe].backward()                    # rétropropagation : remplit stock["gradients"]
+    finally:
+        for c in crochets:                              # on retire toujours les crochets
+            c.remove()
+
+    activations = stock["activations"][0]               # (C, h, w)
+    gradients = stock["gradients"][0]                   # (C, h, w)
+
+    # 1. Poids de chaque canal : moyenne de ses gradients sur toute la carte
+    poids = gradients.mean(dim=(1, 2))                  # (C,)
+    # 2. Somme pondérée des cartes, puis ReLU (on ne garde que ce qui pousse VERS la classe)
+    carte = (poids[:, None, None] * activations).sum(dim=0).clamp(min=0)   # (h, w)
+    # 3. Normalisation dans [0, 1] : (carte - min) / (max - min)
+    carte = (carte - carte.min()) / (carte.max() - carte.min() + 1e-8)
+
+    return carte.detach().cpu().numpy()
 
 
 @app.cell(hide_code=True)
@@ -1244,7 +1314,20 @@ def _(mo):
     **Votre réponse :** le modèle regarde-t-il l'animal ou autre chose (fond, coussin, main) ?
     Les erreurs s'expliquent-elles par la zone regardée ?
 
-    ...
+    **Votre réponse :**
+
+
+    Erreurs :
+
+    - American Pit Bull Terrier prédit American Bulldog : la zone chaude est sur le haut de l'image,
+      dans l'habitacle de la voiture, et le chien lui-même est froid. C'est un indice parasite : le modèle
+      ne regarde pas l'animal. Ces deux races étant déjà très proches, il se rabat sur le contexte.
+
+    Les erreurs s'expliquent donc de deux façons : soit le modèle regarde l'animal mais retient un indice
+    partagé par les deux races (fourrure blanche, taches), soit il regarde le fond (la voiture), ce qui
+    est un vrai défaut. Pour aller plus loin, il faudrait comparer avec grad_cam(..., classe=vraie_classe)
+    sur ces images. Et Grad-CAM ne fait que signaler ces indices : il ne prouve pas que le modèle est
+    fiable, seule la mesure sur un jeu de test le peut.
     """)
     return
 
@@ -1299,7 +1382,34 @@ def _(mo):
     qui somment toujours à 100 % sur les 37 races, permettent-elles de le détecter ? En service, qu'est-ce qui
     différera des images de test (photos d'utilisateurs, appareils, cadrage) ?
 
-    ...
+    **Votre réponse :**
+
+    Sur une photo de kangourou, qui n'est ni un chat ni un chien, le modèle répond quand même une race :
+    British Shorthair à 32 %, puis Shiba Inu à 28 % et Abyssinian à 11 %. Il ne peut pas répondre
+    « aucune de ces races » : le softmax répartit toujours 100 % de probabilité entre les 37 races
+    connues, même quand aucune ne convient. Le modèle est obligé de choisir parmi ce qu'il connaît.
+
+    Les probabilités donnent un indice, mais pas une détection fiable. Ici, la confiance est faible
+    (32 % pour la première race, avec deux autres proches), ce qui est inhabituel pour une vraie photo
+    de chat ou de chien bien reconnue. On pourrait donc fixer un seuil (par exemple : en dessous de 50 %,
+    répondre « je ne sais pas »). Mais ce seuil reste fragile : un modèle peut aussi être très confiant sur
+    une image hors domaine, et une race difficile peut avoir une faible confiance sur une vraie photo.
+    Le seuil devrait de toute façon être réglé sur une validation qui contient des images hors domaine.
+    La carte Grad-CAM le confirme : la zone chaude est sur les bords et le fond de l'image (l'herbe, le
+    pourtour), pas sur l'animal. Le modèle ne trouve dans le kangourou aucun motif qu'il connaît, et se
+    rabat sur des indices de couleur et de texture (pelage brun-fauve, proche de l'Abyssinian ou du
+    Shiba Inu).
+
+    En service, les images différeront du jeu de test :
+    - photos d'utilisateurs : flou, mauvais éclairage, contre-jour, plusieurs animaux, animal partiel ou
+      de dos, chiots et chatons, races croisées ou absentes des 37 ;
+    - appareils : résolutions, compression, filtres et traitements automatiques des smartphones ;
+    - cadrage : animal petit dans l'image ou très décentré, alors qu'Oxford Pets contient surtout des
+      photos où l'animal est bien visible ;
+    - images hors domaine : autres animaux, objets, captures d'écran.
+    Le score mesuré sur le test (74 à 83 % selon la configuration) ne vaut donc que pour des images
+    semblables au jeu de test. En service, il faudrait prévoir une option « je ne sais pas », et suivre
+    les prédictions de faible confiance pour repérer ces cas.
     """)
     return
 
@@ -1320,13 +1430,13 @@ def _(mo):
     | Rubrique | Votre réponse |
     |---|---|
     | Problème métier | Reconnaître la race d'un animal à partir d'une photo |
-    | Baseline classique et son score (test) | ... |
-    | Modèle retenu et pourquoi | ... |
-    | Métrique principale et score obtenu (test, avec son intervalle à 95 %) | ... |
-    | Coût (temps d'entraînement, temps d'inférence, matériel) | ... |
-    | Principaux cas d'échec | ... |
-    | Le deep learning est-il justifié ici ? | ... |
-    | Déployable en l'état ? Sinon, que manque-t-il ? | ... |
+    | Baseline classique et son score (test) | HOG + histogrammes de couleur + SVM (C = 10, réglé sur la validation) : 10,3 % d'accuracy sur le test [7,8 % ; 12,8 %], pour un hasard à 2,7 % (37 classes) |
+    | Modèle retenu et pourquoi | EfficientNet-B0 pré-entraîné sur ImageNet, fine-tuné en 160 × 160 avec 4 étages dégelés, 6 époques, LR tête 3e-3 et LR backbone 3e-4. C'est le moins coûteux en calcul par image des trois candidats, ce qui compte sur CPU, et ses embeddings étaient les meilleurs sur la validation à l'étape 4 (94,6 %). La configuration a été choisie sur la validation : 82,2 % avec 4 étages, contre 75,9 % avec la tête seule et 76,8 % avec 2 étages. |
+    | Métrique principale et score obtenu (test, avec son intervalle à 95 %) | Accuracy, suffisante car le test est équilibré (15 images par race) : 82,2 % sur 555 images, intervalle à 95 % [79,0 % ; 85,4 %] |
+    | Coût (temps d'entraînement, temps d'inférence, matériel) | Entraînement : 49 s pour 6 époques (3,75 M de paramètres entraînables), sur CPU. Inférence : environ 6,6 ms par image, lecture et prétraitement compris (mesuré à l'étape 4 en 224 × 224). Matériel : machine de l'école, sans GPU. Pas d'annotation supplémentaire : 30 images par race suffisent grâce au pré-entraînement. |
+    | Principaux cas d'échec | Races proches de même pelage et de même morphologie : American Pit Bull Terrier / Staffordshire Bull Terrier / American Bulldog, Bengal / Egyptian Mau (pelage tacheté), British Shorthair / Russian Blue (chats gris-bleu ; le modèle ne s'appuie pas sur la couleur des yeux), Pomeranian clair / Samoyed (fourrure blanche). Grad-CAM montre parfois un indice parasite (l'habitacle d'une voiture pour un Pit Bull). Sur une image hors domaine (un kangourou), le modèle répond quand même une race (32 %). |
+    | Le deep learning est-il justifié ici ? | Oui : environ 72 points d'écart sur le test (82,2 % contre 10,3 %), bien au-delà de l'incertitude, pour un surcoût de quelques millisecondes par image sur CPU. Les descripteurs construits à la main ne distinguent pas des races proches photographiées dans des poses et des fonds très variés. |
+    | Déployable en l'état ? Sinon, que manque-t-il ? | Non. Il manque : une précision plus élevée (environ 1 erreur sur 6) ; une option « je ne sais pas » (seuil de confiance réglé sur une validation contenant des images hors domaine) ; une évaluation sur des photos réelles d'utilisateurs (smartphones, flou, cadrage, races croisées) ; et des pistes à tester sur la validation : résolution 224 × 224, augmentation adaptée aux races confondues. |
     """)
     return
 
