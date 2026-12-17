@@ -241,8 +241,24 @@ def _(mo):
 @app.function
 def iou(boite_a, boite_b):
     """IoU entre deux boîtes [x1, y1, x2, y2]. Renvoie un float dans [0, 1]."""
-    # TODO 1
-    raise NotImplementedError("À compléter")
+    xa1, ya1, xa2, ya2 = boite_a
+    xb1, yb1, xb2, yb2 = boite_b
+
+    # 1. Coins de l'intersection : en haut à gauche le max des x1 et des y1,
+    #    en bas à droite le min des x2 et des y2
+    x1, y1 = max(xa1, xb1), max(ya1, yb1)
+    x2, y2 = min(xa2, xb2), min(ya2, yb2)
+
+    # 2. Aire de l'intersection : largeur ou hauteur négative ramenée à 0
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+    # 3. Aire de l'union = aire A + aire B - intersection (comptée deux fois sinon)
+    aire_a = (xa2 - xa1) * (ya2 - ya1)
+    aire_b = (xb2 - xb1) * (yb2 - yb1)
+    union = aire_a + aire_b - inter
+
+    # 4. IoU ; garde-fou si les deux boîtes sont d'aire nulle
+    return float(inter / union) if union > 0 else 0.0
 
 
 @app.cell(hide_code=True)
@@ -273,17 +289,26 @@ def _(mo):
     return
 
 
-@app.cell
-def _(np):
-    def nms(boites, scores, seuil_iou):
-        """Non-Maximum Suppression. Renvoie la liste des indices conservés, par score décroissant."""
-        # TODO 2
-        raise NotImplementedError("À compléter")
-    return (nms,)
+@app.function
+def nms(boites, scores, seuil_iou):
+    """Non-Maximum Suppression. Renvoie la liste des indices conservés, par score décroissant."""
+    # 1. Indices triés par score décroissant (la meilleure boîte en premier)
+    restants = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+
+    gardes = []
+    while restants:
+        # 2. On garde la meilleure boîte restante et on la retire de la liste
+        meilleur = restants.pop(0)
+        gardes.append(meilleur)
+        # 3. On supprime les boîtes qui la recouvrent STRICTEMENT plus que le seuil
+        restants = [i for i in restants
+                    if iou(boites[meilleur], boites[i]) <= seuil_iou]
+
+    return gardes
 
 
 @app.cell(hide_code=True)
-def _(mo, nms, ok_todo1, tests, tp):
+def _(mo, ok_todo1, tests, tp):
     tp.bloquer_si(not ok_todo1, mo, "Terminez le TODO 1 d'abord : la NMS s'appuie sur votre IoU.")
     ok_todo2, _affichage = tp.verifier(tests.tests_nms(nms), mo)
     _affichage
@@ -392,7 +417,31 @@ def _(mo):
 @app.cell
 def _(mo):
     mo.md(r"""
-    **Votre réponse :** ...
+    **Votre réponse :**
+
+    Non, les classes sont nettement déséquilibrées. Les équipements portés (boots et Person, environ 1 700
+    boîtes chacune ; gloves, vest et helmet, de 1 100 à 1 350) sont 5 à 7 fois plus nombreux que les classes
+    rares : no_goggle (environ 230 boîtes) et forklift (environ 240). Toutes les classes « no_… » (absence
+    d'équipement) sont minoritaires : de 230 à 740 boîtes, contre 1 100 à 1 700 pour les équipements portés.
+
+    La taille des boîtes est elle aussi très inégale : un chariot élévateur (forklift) occupe en médiane
+    environ 37 % de l'image, une personne environ 3 %, alors que la plupart des équipements (casque, gants,
+    lunettes, bottes) et surtout les classes « no_helmet », « no_goggle » et « no_gloves » occupent bien
+    moins de 1 % de l'image : quelques dizaines de pixels.
+
+    La classe qui risque d'être la plus mal détectée est no_goggle (absence de lunettes) : c'est la plus rare
+    (environ 230 exemples) ET l'une des plus petites. Le modèle a peu d'exemples pour l'apprendre, et
+    l'objet à repérer (des yeux sans lunettes) tient en quelques pixels, qui disparaissent en partie quand
+    l'image est réduite. no_helmet et no_gloves cumulent le même problème de taille, avec un peu plus
+    d'exemples. À l'inverse, forklift est rare mais très grand : il devrait rester facile à détecter.
+
+    C'est embêtant pour un système de sécurité parce que les classes « no_… » sont justement celles qui
+    signalent un danger : un ouvrier sans lunettes, sans casque, sans gants. Ce sont les alertes que le
+    système doit donner. Si le modèle les détecte mal, il fera surtout des oublis (faux négatifs) :
+    un ouvrier non protégé ne sera pas signalé, ce qui est bien plus grave qu'une fausse alerte. Une
+    accuracy ou un mAP global, dominés par les classes fréquentes, peuvent masquer ce problème : il faut
+    regarder le rappel classe par classe, en particulier sur les classes « no_… », et choisir les seuils en
+    fonction du coût d'un oubli.
     """)
     return
 
@@ -461,7 +510,7 @@ def _(mo):
 
 
 @app.cell
-def _(images_val, mo, nms, ok_todo2, seuil_nms, tp, yolo_coco):
+def _(images_val, mo, ok_todo2, seuil_nms, tp, yolo_coco):
     tp.bloquer_si(not ok_todo2, mo, "Terminez le TODO 2 pour voir votre NMS à l'œuvre.")
     _p = images_val[1]
     _r = yolo_coco.predict(str(_p), conf=0.05, iou=0.99, imgsz=416, classes=[0], verbose=False)[0]
@@ -503,8 +552,16 @@ def _(mo):
 def _(cv2, np):
     def boites_depuis_masque(masque, aire_min):
         """Une boîte [x1, y1, x2, y2] par composante connexe d'au moins aire_min pixels."""
-        # TODO 3
-        raise NotImplementedError("À compléter")
+        # Étiquette chaque groupe de pixels voisins (8-connexité par défaut)
+        n, etiquettes, stats, centres = cv2.connectedComponentsWithStats(masque.astype(np.uint8))
+
+        boites = []
+        for i in range(1, n):                        # on commence à 1 : la composante 0 est le fond
+            x, y, largeur, hauteur, aire = stats[i]
+            if aire >= aire_min:                     # « au moins » aire_min PIXELS de la région
+                boites.append([int(x), int(y), int(x + largeur), int(y + hauteur)])
+        return boites
+
     return (boites_depuis_masque,)
 
 
