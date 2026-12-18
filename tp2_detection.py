@@ -596,8 +596,32 @@ def _(mo):
 @app.function
 def evaluer_detections(predictions, verites, seuil_iou=0.5):
     """predictions : liste de (boite, score) ; verites : liste de boîtes. Renvoie tp, fp, fn, precision, rappel."""
-    # TODO 4
-    raise NotImplementedError("À compléter")
+    # 1. Les prédictions par score décroissant : la plus confiante choisit en premier
+    predictions = sorted(predictions, key=lambda p: p[1], reverse=True)
+    associee = [False] * len(verites)       # chaque vérité ne peut être trouvée qu'une fois
+    tp = fp = 0
+
+    for boite, score in predictions:
+        # 2. Chercher la vérité LIBRE avec laquelle l'IoU est la plus grande
+        meilleure_iou, meilleur_j = 0.0, -1
+        for j, v in enumerate(verites):
+            if not associee[j]:
+                v_iou = iou(boite, v)
+                if v_iou > meilleure_iou:
+                    meilleure_iou, meilleur_j = v_iou, j
+
+        # 3. Assez de recouvrement : vrai positif, et la vérité est prise ; sinon, fausse alerte
+        if meilleur_j >= 0 and meilleure_iou >= seuil_iou:
+            tp += 1
+            associee[meilleur_j] = True
+        else:
+            fp += 1
+
+    # 4. Les vérités jamais associées sont des oublis
+    fn = len(verites) - tp
+    precision = tp / (tp + fp) if tp + fp > 0 else 0.0
+    rappel = tp / (tp + fn) if tp + fn > 0 else 0.0
+    return {"tp": tp, "fp": fp, "fn": fn, "precision": precision, "rappel": rappel}
 
 
 @app.cell(hide_code=True)
@@ -740,8 +764,16 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
+
+    1. Sur l'image d'exemple, la baseline trouve bien les deux casques jaunes. Mais sur la validation, elle
+       n'en trouve que 11 sur 166 (rappel de 6,6 %), avec 21 fausses alertes sur 32 (précision de 34,4 %).
+       Ses erreurs sont surtout des oublis : elle rate les casques d'une autre couleur (blancs, bleus,
+       rouges), les casques à l'ombre et les petits casques lointains. Ses fausses alertes viennent d'autres
+       objets jaunes ou orange de taille proche (morceaux de gilet, gants, panneaux, engins).
+
+    2. Non. Une règle de couleur détecte la présence d'une couleur, pas l'absence d'un objet : une tête
+       sans casque n'a pas de couleur caractéristique. Il faudrait d'abord trouver la tête de chaque personne,
+       ce qui demande un modèle appris comme YOLO. C'est pourtant la classe la plus importante pour la sécurité.
     """)
     return
 
@@ -864,9 +896,32 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
-    3. ...
+
+    1. Les classes les mieux détectées sont Person (AP@0.5 = 0,88 ; AP@0.5:0.95 = 0,68), vest (0,84) et
+       forklift (0,82) : ce sont de grands objets (une personne fait environ 3 % de l'image, un chariot
+       37 %), et Person est fréquente (environ 1 700 boîtes) et reprend ses poids de COCO. Les moins bien
+       détectées sont no_goggle (0,06), de très loin, puis no_helmet (0,45) : ce sont des classes à la fois
+       rares (environ 230 et 560 boîtes) et minuscules (bien moins de 1 % de l'image). Peu d'exemples ET
+       de petits objets, c'est la combinaison la plus difficile. Ce sont justement des classes « absence
+       d'équipement », les plus importantes pour la sécurité.
+
+    2. Le mAP@0.5:0.95 est la moyenne de l'AP calculé à 10 seuils d'IoU, de 0,5 à 0,95. Le premier de ces
+       seuils est 0,5, et les suivants sont plus exigeants : une boîte juste à 0,5 peut devenir fausse à
+       0,75, mais jamais l'inverse. La moyenne ne peut donc pas dépasser l'AP@0.5. L'écart le plus grand est
+       pour goggles (0,88 contre 0,40, soit 0,48 d'écart, contre environ 0,2 pour les autres classes) :
+       les lunettes sont de très petits objets. Quelques pixels de décalage suffisent à faire chuter
+       l'IoU (0,47 pour une boîte de 20 × 20 px décalée de 4 px, contre 0,85 pour une boîte de 100 × 100 px).
+       Le modèle les trouve bien, mais les cadre mal.
+
+    3. Mon fine-tuning court a duré 16 s pour 210 images × 2 époques × 320 px. Le modèle fourni :
+       700 images × 20 époques × 416 px. Facteur : (700 / 210) × (20 / 2) × (416 / 320)² ≈ 3,3 × 10 × 1,69
+       ≈ 56. Soit environ 56 × 16 s ≈ 15 minutes sur ma machine (un Mac M4, plus rapide que la machine
+       de référence, qui en met 50). C'est une estimation : les 16 s incluent aussi le démarrage et les
+       validations. Conclusion : un CPU suffit pour un petit modèle (YOLOv8n), quelques centaines d'images
+       et une résolution modeste, à condition de mettre au point sur un sous-ensemble et de lancer
+       l'entraînement complet une seule fois. Mais le temps croît vite : un modèle plus gros, plus d'images,
+       une résolution plus haute ou plusieurs essais à comparer demanderaient un GPU, sinon des heures,
+       voire des jours, d'entraînement.
     """)
     return
 
@@ -906,8 +961,30 @@ def _(mo):
 @app.function
 def courbe_seuils(predictions_par_image, verites_par_image, seuils):
     """Précision, rappel et F1 cumulés sur toutes les images, pour chaque seuil de confiance."""
-    # TODO 5
-    raise NotImplementedError("À compléter")
+    resultat = {"seuil": [], "precision": [], "rappel": [], "f1": []}
+
+    for seuil in seuils:
+        tp = fp = fn = 0
+        # 1. Pour chaque image : garder les prédictions assez confiantes, puis les évaluer
+        for preds, verites in zip(predictions_par_image, verites_par_image):
+            gardees = [(b, s) for b, s in preds if s >= seuil]     # score SUPÉRIEUR OU ÉGAL au seuil
+            r = evaluer_detections(gardees, verites)
+            # 2. Additionner les comptes de toutes les images
+            tp += r["tp"]
+            fp += r["fp"]
+            fn += r["fn"]
+
+        # 3. Précision, rappel et F1 sur l'ensemble des images (0 si dénominateur nul)
+        p = tp / (tp + fp) if tp + fp > 0 else 0.0
+        rap = tp / (tp + fn) if tp + fn > 0 else 0.0
+        f1 = 2 * p * rap / (p + rap) if p + rap > 0 else 0.0
+
+        resultat["seuil"].append(seuil)
+        resultat["precision"].append(p)
+        resultat["rappel"].append(rap)
+        resultat["f1"].append(f1)
+
+    return resultat
 
 
 @app.cell(hide_code=True)
@@ -1080,14 +1157,35 @@ def _(mo):
     return
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
-    3. ...
+    1. Je retiens le seuil 0,5. Hypothèse de coût : un oubli (une personne sans casque non signalée) coûte
+       10, car il peut mener à un accident ; une fausse alerte coûte 1 (quelques secondes de superviseur).
+       Sur la courbe de validation, le rappel reste presque plat entre 0,1 et 0,7 (de 44 % à 34 %), alors que
+       la précision monte vite jusqu'à 0,35, puis se stabilise autour de 90 %. Avec mes coûts, le coût total
+       varie peu entre 0,05 et 0,5 (environ 410 à 445 sur la validation) : baisser le seuil sous 0,35 ne fait
+       retrouver que quelques personnes, au prix de dizaines de fausses alertes. Au-dessus de 0,7, le
+       rappel s'effondre et le coût augmente nettement. Un seuil entre 0,35 et 0,5 est donc raisonnable ;
+       0,5 garde une précision de 90 % pour un rappel de 38 %. Le vrai problème est ailleurs : quel que
+       soit le seuil, le modèle ne trouve pas plus de la moitié des personnes sans casque.
+
+    2. Oui, à peu près. Validation (71 objets) : précision 90 %, rappel 38 %. Test (179 objets) : précision
+       84 %, rappel 36 %. Intervalles à 95 % sur le test : rappel 36 % ± 7 points, soit [29 % ; 43 %]
+       (n = 179 objets) ; précision 84 % ± 8 points, soit [76 % ; 92 %] (n = 77 boîtes retenues). Les valeurs
+       de validation sont dans ces intervalles : l'écart est du bruit de mesure. La validation, avec 71 objets,
+       est encore plus incertaine (environ ± 11 points sur le rappel). Ces chiffres donnent un ordre de
+       grandeur fiable (le système rate environ 2 personnes sans casque sur 3), pas une valeur précise.
+
+    3. Les oublis (114) concernent surtout des personnes petites ou lointaines : vues larges du chantier,
+       entrepôt filmé d'en haut, où la tête ne fait que quelques pixels, et des prises de vue déformées
+       (caméra fish-eye à l'entrée). Les fausses alertes (12) sont souvent des têtes bien repérées mais mal
+       cadrées : la boîte prédite est plus grande ou décalée par rapport à la boîte annotée (tête et cou),
+       donc son IoU passe sous 0,5, et l'erreur compte à la fois comme une fausse alerte et comme un oubli.
+       D'autres viennent de personnes coiffées d'une casquette ou d'une capuche, ou portant un casque
+       mal visible.
     """)
     return
 
