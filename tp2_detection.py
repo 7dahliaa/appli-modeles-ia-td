@@ -699,6 +699,11 @@ def _(detecter_casques_couleur, hsv_image, images_val, mo, ok_todo3, tp):
 
 
 @app.cell
+def _():
+    return
+
+
+@app.cell
 def _(detecter_casques_couleur, tp):
     def evaluer_baseline(images, barre=None):
         """Précision, rappel, F1 et comptes de la baseline couleur sur la classe casque, cumulés sur des images."""
@@ -1264,7 +1269,24 @@ def _(mo):
 @app.cell
 def _(mo):
     mo.md(r"""
-    **Votre réponse :** ...
+    **Votre réponse :
+
+
+    Seule l'approche YOLO puis SAM permet de compter les personnes : elle donne un masque séparé par
+    personne (une couleur chacune), alors que DeepLab met tous les pixels « personne » dans une seule
+    région. Deux personnes qui se touchent ou se recouvrent ne peuvent pas être séparées avec DeepLab.
+
+    DeepLab est la plus rapide : environ 170 à 185 ms par image, contre 325 à 395 ms pour YOLO puis SAM
+    (deux modèles à exécuter, et le temps augmente avec le nombre de personnes, puisque SAM produit un
+    masque par boîte). En contrepartie, sur l'image de la dalle vue de loin, les masques de DeepLab sont
+    grossiers (des taches sans forme), alors que SAM dessine des silhouettes précises. Le comptage
+    n'est pas parfait non plus : YOLO trouve 2 personnes sur 3 annotées dans la première image, et
+    5 pour 4 annotées dans la dernière (une fausse alerte ou une personne non annotée).
+
+    J'utiliserais DeepLab quand seule la surface compte, pas le nombre d'objets : par exemple mesurer
+    la zone occupée par des personnes ou repérer la surface d'un défaut, avec une contrainte de vitesse.
+    J'utiliserais YOLO puis SAM quand il faut compter, suivre ou mesurer chaque objet séparément, ou
+    pour pré-annoter des masques, car SAM ne demande aucun entraînement.
     """)
     return
 
@@ -1324,14 +1346,14 @@ def _(mo):
     | Rubrique | Votre réponse |
     |---|---|
     | Problème métier | Détecter les personnes sans casque sur un chantier |
-    | Baseline classique et son score (test, classe casque : elle ne détecte pas l'absence de casque) | ... |
-    | Modèle retenu et pourquoi | ... |
-    | Métrique principale et score obtenu (test, classe `no_helmet`, au seuil retenu) | ... |
-    | Seuil retenu et justification métier | ... |
-    | Coût (entraînement, inférence, matériel) ; pour l'inférence, le modèle fourni a la même architecture que le YOLOv8n de l'étape 4 | ... |
-    | Principaux cas d'échec | ... |
-    | Le deep learning est-il justifié ici ? | ... |
-    | Déployable en l'état ? Sinon, que manque-t-il ? | ... |
+    | Baseline classique et son score (test, classe casque : elle ne détecte pas l'absence de casque) | Couleur HSV (teinte 15–30, saturation ≥ 100, valeur ≥ 175) + ouverture + composantes connexes + règles de forme, réglée sur la validation (recherche en grille). Test, classe helmet : précision 25 % [15 % ; 35 %], rappel 6 % [3 % ; 9 %] (294 casques : 18 trouvés, 276 oubliés, 54 fausses alertes). YOLO sur les mêmes images, au seuil 0,5 : précision 95 % [92 % ; 98 %], rappel 64 % [58 % ; 69 %] (188 trouvés, 106 oubliés, 9 fausses alertes). Elle ne voit que les casques jaune-orange, et ne peut pas détecter l'absence de casque. |
+    | Modèle retenu et pourquoi | YOLOv8n fine-tuné sur Construction-PPE (20 époques, 416 px, 12 classes, modèle fourni). C'est le plus petit modèle de la famille, compatible avec un CPU, et le seul des deux à pouvoir détecter no_helmet. Validation : mAP@0.5 = 0,67 et mAP@0.5:0.95 = 0,45, contre 0,13 et 0,07 pour mon fine-tuning court (2 époques, 30 % des images, 320 px). |
+    | Métrique principale et score obtenu (test, classe `no_helmet`, au seuil retenu) | Précision et rappel de no_helmet au seuil 0,5 : précision 84 % [76 % ; 92 %], rappel 36 % [29 % ; 43 %] (179 objets : 65 trouvés, 114 oubliés, 12 fausses alertes). |
+    | Seuil retenu et justification métier | 0,5, choisi sur la validation (précision 90 %, rappel 38 %). Hypothèse : un oubli coûte 10 (risque d'accident), une fausse alerte coûte 1 (quelques secondes de superviseur). Le coût varie peu entre 0,05 et 0,5, car le rappel plafonne sous 50 % même au seuil le plus bas ; descendre plus bas ajouterait des dizaines de fausses alertes pour quelques personnes retrouvées. Si l'on juge un oubli bien plus grave, un seuil plus bas (0,05–0,1) serait préférable. |
+    | Coût (entraînement, inférence, matériel) ; pour l'inférence, le modèle fourni a la même architecture que le YOLOv8n de l'étape 4 | Entraînement : environ 50 min pour 20 époques sur la machine de référence (estimation d'environ 15 min sur mon Mac M4, à partir de mes 16 s pour 210 images × 2 époques × 320 px). Inférence : environ 9 ms par image pour le réseau en 416 px (mesure de val), sur CPU, sans GPU. Annotation : 700 images annotées (10 429 boîtes d'entraînement), le coût principal. |
+    | Principaux cas d'échec | no_helmet : 2 personnes sans casque sur 3 oubliées, surtout petites ou lointaines (vues larges, entrepôt filmé d'en haut, caméra fish-eye). Les casques présents sont mieux trouvés (rappel de 64 %) que leur absence (36 %). Fausses alertes souvent dues à des boîtes mal cadrées (IoU < 0,5). no_goggle presque jamais trouvée (AP@0.5 = 0,06) : classe rare et minuscule. Petits objets mal cadrés (goggles : AP@0.5 = 0,88, mais AP@0.5:0.95 = 0,40). |
+    | Le deep learning est-il justifié ici ? | Oui : sur le test, pour la classe helmet, YOLO trouve 64 % des casques avec 95 % de précision, contre 6 % et 25 % pour la baseline. Les écarts dépassent largement les intervalles de confiance. Surtout, la baseline ne peut pas détecter l'absence de casque, qui est le besoin réel, alors que YOLO le fait, pour environ 9 ms par image sur CPU. |
+    | Déployable en l'état ? Sinon, que manque-t-il ? | Non : un rappel de 36 % sur no_helmet veut dire que 2 personnes non protégées sur 3 ne seraient pas signalées. Il manque : plus d'images annotées de personnes sans casque, en particulier petites ou lointaines ; une résolution plus élevée (640 px) ou un modèle plus gros (YOLOv8s), dont le temps sur CPU reste à mesurer ; puis un seuil re-choisi sur la validation, et une nouvelle mesure sur un jeu de test neuf. En attendant, le système peut seulement aider un superviseur, pas le remplacer. |
     """)
     return
 
