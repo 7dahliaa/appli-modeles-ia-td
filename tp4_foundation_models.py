@@ -231,8 +231,9 @@ def _(mo):
 def _(np):
     def similarite_cosinus(A, B):
         """A : (n, d), B : (m, d) -> tableau (n, m) des similarités cosinus."""
-        # TODO 1
-        raise NotImplementedError("À compléter")
+        A_norme = A / np.linalg.norm(A, axis=1, keepdims=True)
+        B_norme = B / np.linalg.norm(B, axis=1, keepdims=True)
+        return A_norme @ B_norme.T
     return (similarite_cosinus,)
 
 
@@ -262,8 +263,10 @@ def _(mo):
 def _(np, similarite_cosinus):
     def classer_zero_shot(emb_images, emb_textes, temperature=100):
         """Probabilité de chaque classe pour chaque image : softmax(temperature x cosinus)."""
-        # TODO 2
-        raise NotImplementedError("À compléter")
+        logits = temperature * similarite_cosinus(emb_images, emb_textes)
+        logits = logits - logits.max(axis=1, keepdims=True)  # évite les débordements de l'exponentielle
+        exp = np.exp(logits)
+        return exp / exp.sum(axis=1, keepdims=True)
     return (classer_zero_shot,)
 
 
@@ -307,7 +310,7 @@ def _(mo):
 
 @app.cell(hide_code=True)
 def _(mo):
-    prompts = mo.ui.text_area(value="helmet\ngloves\nvest\nboots\ngoggles", rows=5, full_width=True, label="Une phrase par classe")
+    prompts = mo.ui.text_area(value="a hard hat\na pair of work gloves\na high-visibility vest\na pair of work boots\na pair of safety goggles", rows=5, full_width=True, label="Une phrase par classe")
     prompts
     return (prompts,)
 
@@ -365,13 +368,21 @@ def _(mo):
 
     | Formulation | Accuracy sur les vignettes de réglage |
     |---|---|
-    | mots seuls, en anglais | |
-    | « a photo of a ... » | |
-    | descriptions précises | |
-    | en français | |
+    | mots seuls, en anglais (« helmet », « gloves »...) | 86,9 % |
+    | « a photo of a ... » (« a photo of a helmet »...) | 88,9 % |
+    | descriptions précises (« a hard hat », « a high-visibility vest »...) | 91,3 % |
+    | en français (« un casque de chantier », « un gilet haute visibilité »...) | 88,5 % |
 
-    Formulation retenue : ... Accuracy sur les vignettes mises de côté : ... Diffère-t-elle de l'accuracy de
-    réglage ? Pour quelles raisons pourrait-elle en différer ?
+    Les descriptions précises marchent le mieux. La phrase change le résultat parce qu'elle change l'embedding du
+    texte, donc sa distance aux images. CLIP a appris sur des légendes du web : une phrase proche de ces légendes, et
+    sans ambiguïté, tombe plus près des bonnes images. Par exemple, « vest » peut désigner un simple gilet : avec
+    « a high-visibility vest », la classe passe de 87 % à 100 %. Les lunettes restent la classe la plus dure (62 %).
+    Le français marche presque aussi bien, mais mes phrases françaises étaient elles aussi précises.
+
+    Formulation retenue : les descriptions précises. Accuracy sur les vignettes mises de côté : 91,2 %, presque égale
+    aux 91,3 % du réglage. Elle aurait pu être plus basse, car j'ai choisi la phrase la meilleure sur les vignettes de
+    réglage, ce qui favorise ce score. Elle peut aussi varier par hasard : avec environ 250 vignettes, l'incertitude
+    est d'environ ± 3,5 points. Les écarts entre formulations proches sont donc à prendre avec prudence.
     """)
     return
 
@@ -458,9 +469,14 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. ...
-    2. ...
-    3. ...
+    1. Oui, dès 2 exemples par classe : 93,4 % contre 91,2 % pour le zéro-shot. Avec 1 seul exemple, elle est en
+       dessous (82,3 %). Elle monte ensuite à 95,5 % avec 5 exemples et 98,3 % avec 20.
+    2. La sonde linéaire est toujours loin devant : 82 % contre 34 % avec 1 exemple, 95 % contre 58 % avec 5, 98 %
+       contre 75 % avec 20. L'écart se réduit (48 points, puis 37, puis 23), mais il reste très grand : CLIP sait
+       déjà reconnaître ces objets, alors que le classique doit tout apprendre de quelques images.
+    3. Quand il n'y a aucune image annotée et que les catégories changent souvent : chercher dans des archives de
+       photos de chantier une situation nouvelle décrite par une phrase, ou trier un catalogue où de nouveaux types
+       de produits arrivent chaque semaine. On n'a alors ni le temps ni les exemples pour entraîner un modèle.
     """)
     return
 
@@ -487,8 +503,8 @@ def _(mo):
 def _(np, similarite_cosinus):
     def rechercher(emb_requete, emb_corpus, k=5):
         """Indices des k éléments du corpus les plus proches de la requête (similarité cosinus décroissante)."""
-        # TODO 3
-        raise NotImplementedError("À compléter")
+        similarites = similarite_cosinus(emb_requete[None, :], emb_corpus)[0]
+        return np.argsort(-similarites)[:k]
     return (rechercher,)
 
 
@@ -563,8 +579,7 @@ def _(mo):
 def _(np):
     def precision_a_k(indices, pertinents, k):
         """Proportion d'images pertinentes parmi les k premiers résultats."""
-        # TODO 4
-        raise NotImplementedError("À compléter")
+        return float(np.mean(np.asarray(pertinents)[np.asarray(indices)[:k]]))
     return (precision_a_k,)
 
 
@@ -664,7 +679,16 @@ def _(mo):
     Laquelle retrouve le *contenu* (ce que font les personnes, ce qu'elles portent) ? Comparez la précision
     des différentes requêtes : lesquelles réussissent, lesquelles échouent, et comment l'expliquez-vous ?
 
-    ...
+    Les histogrammes comparent seulement les couleurs, sans savoir à quel objet elles appartiennent : un ciel bleu ou
+    un mur orange suffit à rapprocher deux images. CLIP compare le sens de la scène : les personnes, leur équipement,
+    le lieu. C'est donc CLIP qui retrouve le contenu. Je l'ai mesuré sur les images de test, avec la précision à 10 :
+    0,81 contre 0,68 pour les lunettes, 0,84 contre 0,68 pour les gants, 0,91 contre 0,76 pour le casque.
+
+    Pour les requêtes par texte, le casque et le gilet atteignent 1,0, mais ils sont déjà présents dans 77 % et 82 % du
+    corpus, donc le gain réel est limité. Les gants (0,8 contre 0,65 au hasard) et les lunettes (0,7 contre 0,47)
+    marchent aussi. « A person without a helmet » échoue : 0,2, moins bien que le hasard (0,46). CLIP comprend mal la
+    négation : le mot « helmet » attire les images avec un casque. C'est gênant, car c'est justement la requête la
+    plus utile pour la sécurité.
     """)
     return
 
@@ -705,8 +729,9 @@ def _(mo):
 @app.function
 def bruiter(x0, t, alphas_cumules, bruit):
     """Saute directement à l'étape t du bruitage : x_t = racine(ac) x0 + racine(1 - ac) bruit."""
-    # TODO 5
-    raise NotImplementedError("À compléter")
+    ac = alphas_cumules[t]
+    ac = ac.reshape(-1, *[1] * (x0.dim() - 1))  # (lot, 1, ...) pour multiplier x0
+    return ac.sqrt() * x0 + (1 - ac).sqrt() * bruit
 
 
 @app.cell(hide_code=True)
@@ -841,8 +866,10 @@ def _(mo):
 @app.function
 def etape_debruitage(x_t, t, bruit_predit, betas, alphas, alphas_cumules, z):
     """Calcule x_(t-1) à partir de x_t et du bruit prédit. z : bruit frais, ignoré quand t == 0."""
-    # TODO 6
-    raise NotImplementedError("À compléter")
+    moyenne = (x_t - betas[t] / (1 - alphas_cumules[t]).sqrt() * bruit_predit) / alphas[t].sqrt()
+    if t == 0:
+        return moyenne  # dernière étape : pas de bruit frais
+    return moyenne + betas[t].sqrt() * z
 
 
 @app.cell(hide_code=True)
@@ -898,7 +925,14 @@ def _(mo):
     qui suivent la même forme ? Que se passe-t-il si vous supprimez le bruit frais $z$ dans votre TODO 6
     (essayez, puis remettez-le) ?
 
-    ...
+    Ce sont de nouveaux points qui suivent la même forme : pour la moitié d'entre eux, le point d'entraînement le plus
+    proche est à plus de 0,02, et presque aucun n'est confondu avec un point existant. Ils couvrent bien les deux
+    lunes, avec quelques points égarés entre les deux.
+
+    Sans le bruit frais $z$, la génération échoue : les points se resserrent au centre au lieu de dessiner les lunes.
+    Leur écart-type horizontal tombe à 0,11, contre 1,04 pour les vraies données. Chaque étape ramène le point vers
+    une moyenne, et c'est $z$ qui redonne la dispersion attendue à l'étape suivante. Sans lui, le nuage est moins
+    étalé que ceux vus à l'entraînement, et l'erreur s'accumule sur 200 étapes.
     """)
     return
 
@@ -979,7 +1013,14 @@ def _(mo):
     **Votre réponse :** comparez $g = 0$, $g = 2$ et $g = 5$ pour la même classe. Que gagne-t-on et que
     perd-on quand $g$ augmente ? Les 12 images sont-elles identiques ? D'où vient leur diversité ?
 
-    ...
+    J'ai comparé avec la classe « basket ». Avec $g = 0$, la condition est ignorée : on obtient des formes variées
+    (hauts, sacs, formes floues) et aucune basket nette. Avec $g = 2$, les 12 images sont des baskets. Avec $g = 5$, ce
+    sont toujours des baskets, mais elles se ressemblent plus et certaines sont abîmées, avec des trous et des
+    contrastes trop forts. On gagne donc en respect de la condition, et on perd en diversité puis en qualité : la
+    distance moyenne entre les images passe de 20,4 à 11,8 puis 9,5.
+
+    Les 12 images ne sont pas identiques. Leur diversité vient du hasard : chacune part d'un bruit différent, et un
+    bruit frais $z$ différent est ajouté à chaque étape.
     """)
     return
 
@@ -1016,13 +1057,13 @@ def _(mo):
     | Rubrique | Votre réponse |
     |---|---|
     | Problème métier | Retrouver dans une banque d'images de chantier les situations décrites par un responsable sécurité |
-    | Baseline classique et son score | ... |
-    | Modèle retenu et pourquoi | ... |
-    | Métrique principale et score obtenu | ... |
-    | Coût (annotation, entraînement, inférence, matériel) | ... |
-    | Principaux cas d'échec | ... |
-    | Le foundation model est-il justifié ici ? | ... |
-    | Déployable en l'état ? Sinon, que manque-t-il ? | ... |
+    | Baseline classique et son score | Histogrammes de couleur, recherche par l'image seulement (ils ne comprennent pas le texte). Précision à 10 sur les images de test : casque 0,76, gilet 0,86, lunettes 0,68, gants 0,68, sans casque 0,54 |
+    | Modèle retenu et pourquoi | CLIP ViT-B/32 sans réentraînement : il accepte des requêtes en texte libre, sans annotation, y compris sur des notions jamais annotées |
+    | Métrique principale et score obtenu | Précision à 10 par requête texte : casque 1,0, gilet 1,0, gants 0,8, lunettes 0,7, sans casque 0,2 (hasard : 0,77, 0,82, 0,65, 0,47, 0,46) |
+    | Coût (annotation, entraînement, inférence, matériel) | Aucune annotation ni entraînement (les annotations ne servent qu'à évaluer). Environ 9 ms par image à encoder, une seule fois, puis environ 12 ms par requête, sur CPU. Modèle de 600 Mo |
+    | Principaux cas d'échec | La négation : « without a helmet » fait moins bien que le hasard. Les petits objets, comme les lunettes |
+    | Le foundation model est-il justifié ici ? | Oui pour chercher des situations par le texte : la baseline ne sait pas le faire. Non pour repérer les infractions, où il faut un détecteur spécialisé |
+    | Déployable en l'état ? Sinon, que manque-t-il ? | Oui comme outil d'exploration, avec une personne qui vérifie. Non pour contrôler la sécurité : il manque une solution pour l'absence d'équipement (détecteur du TD 2 ou sonde linéaire), une évaluation sur plus de requêtes et sur les images de l'entreprise, et un cadre pour les données personnelles |
     """)
     return
 
@@ -1045,7 +1086,20 @@ def _(mo):
     et ce qui ne se compare pas. Dans quel cas partiriez-vous d'un foundation model, dans quel cas d'un modèle
     spécialisé ?
 
-    ...
+    | Critère | YOLO fine-tuné (TD 2) | CLIP (TD 4) |
+    |---|---|---|
+    | Images annotées | 700 | 0 en zéro-shot, 10 (2 par classe) pour le dépasser avec une sonde linéaire |
+    | Temps avant un premier résultat | environ 50 min d'entraînement, plus l'annotation | quelques secondes, une fois le modèle téléchargé |
+    | Qualité | mAP@0.5 = 0,67 sur la validation | 91,2 % d'accuracy zéro-shot, 98,3 % avec 20 exemples par classe |
+
+    Les deux premières lignes se comparent directement : elles mesurent l'effort pour démarrer. La qualité ne se
+    compare pas : le mAP mesure si l'on trouve et localise les objets dans l'image entière, alors que l'accuracy de
+    CLIP porte sur des objets déjà découpés, parmi 5 classes. CLIP ne dit pas où est l'objet.
+
+    Je partirais d'un foundation model pour un prototype, quand il y a peu ou pas d'annotations, ou quand les
+    catégories changent souvent. Je choisirais un modèle spécialisé quand il faut localiser les objets, quand la tâche
+    est fixe et l'erreur coûteuse, ou quand la négation compte, comme pour l'absence de casque. On peut aussi
+    combiner les deux : CLIP pour trier et préannoter, puis un modèle spécialisé entraîné sur ces données.
     """)
     return
 
